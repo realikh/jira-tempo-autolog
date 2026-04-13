@@ -1,0 +1,10 @@
+README.md
+pyproject.toml
+src/jira_tempo_autolog/__init__.py
+src/jira_tempo_autolog/cli.py
+src/jira_tempo_autolog.egg-info/PKG-INFO
+src/jira_tempo_autolog.egg-info/SOURCES.txt
+src/jira_tempo_autolog.egg-info/dependency_links.txt
+src/jira_tempo_autolog.egg-info/entry_points.txt
+src/jira_tempo_autolog.egg-info/requires.txt
+src/jira_tempo_autolog.egg-info/top_level.txt

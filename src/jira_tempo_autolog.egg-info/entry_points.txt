@@ -1,0 +1,2 @@
+[console_scripts]
+autolog = jira_tempo_autolog.cli:main

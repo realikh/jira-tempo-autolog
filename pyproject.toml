@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jira-tempo-autolog"
+version = "0.1.0"
+description = "Cross-platform Jira Tempo autolog CLI based on git commits"
+readme = "README.md"
+requires-python = ">=3.9"
+authors = [
+  { name = "Alikhan Khassen" }
+]
+dependencies = [
+  "platformdirs>=4.2.0"
+]
+
+[project.scripts]
+autolog = "jira_tempo_autolog.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
