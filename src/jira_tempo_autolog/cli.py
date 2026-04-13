@@ -726,23 +726,34 @@ def get_my_permissions(issue_key: str) -> Dict[str, Any]:
     return response
 
 
+def get_issue_loggability_error(issue_key: str) -> Optional[str]:
+    try:
+        Log.step("Prechecking whether work can be logged to {0}".format(issue_key))
+
+        get_issue(issue_key)
+        permissions = get_my_permissions(issue_key)
+        perms = permissions.get("permissions", {})
+
+        browse_projects = perms.get("BROWSE_PROJECTS", {})
+        work_on_issues = perms.get("WORK_ON_ISSUES", {})
+
+        if isinstance(browse_projects, dict) and not browse_projects.get("havePermission", False):
+            return "You do not have Browse Projects permission for {0}".format(issue_key)
+
+        if isinstance(work_on_issues, dict) and not work_on_issues.get("havePermission", False):
+            return "You do not have Work On Issues permission for {0}".format(issue_key)
+
+        Log.ok("Precheck passed for {0}".format(issue_key))
+        return None
+
+    except Exception as exc:
+        return str(exc)
+
+
 def ensure_issue_is_loggable(issue_key: str) -> None:
-    Log.step("Prechecking whether work can be logged to {0}".format(issue_key))
-
-    get_issue(issue_key)
-    permissions = get_my_permissions(issue_key)
-    perms = permissions.get("permissions", {})
-
-    browse_projects = perms.get("BROWSE_PROJECTS", {})
-    work_on_issues = perms.get("WORK_ON_ISSUES", {})
-
-    if isinstance(browse_projects, dict) and not browse_projects.get("havePermission", False):
-        raise RuntimeError("You do not have Browse Projects permission for {0}".format(issue_key))
-
-    if isinstance(work_on_issues, dict) and not work_on_issues.get("havePermission", False):
-        raise RuntimeError("You do not have Work On Issues permission for {0}".format(issue_key))
-
-    Log.ok("Precheck passed for {0}".format(issue_key))
+    error_message = get_issue_loggability_error(issue_key)
+    if error_message is not None:
+        raise RuntimeError(error_message)
 
 
 def extract_author_identity(worklog: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
@@ -1224,6 +1235,119 @@ def prompt_for_issue_key(target_day: date) -> Optional[str]:
         Log.warn("That does not look like a Jira key. Example: TASK-123")
 
 
+def prompt_for_replacement_issue_key(blocked_issue_key: str, reason: str) -> Optional[str]:
+    if not sys.stdin.isatty():
+        return None
+
+    Log.warn("{0}".format(reason))
+
+    while True:
+        try:
+            value = input(
+                "Ticket {0} cannot be logged. Enter replacement Jira ticket "
+                "(blank to skip/auto-redistribute): ".format(blocked_issue_key)
+            ).strip().upper()
+        except EOFError:
+            return None
+
+        if not value:
+            return None
+
+        match = BRANCH_RE.fullmatch(value)
+        if not match:
+            Log.warn("That does not look like a Jira key. Example: TASK-123")
+            continue
+
+        replacement = match.group(1)
+        replacement_error = get_issue_loggability_error(replacement)
+        if replacement_error is None:
+            return replacement
+
+        Log.warn(replacement_error)
+
+
+def resolve_unloggable_segments(segments: List[PlannedSegment]) -> List[PlannedSegment]:
+    if not segments:
+        return []
+
+    result: List[PlannedSegment] = []
+    loggability_cache: Dict[str, Optional[str]] = {}
+
+    def get_error(issue_key: str) -> Optional[str]:
+        if issue_key not in loggability_cache:
+            loggability_cache[issue_key] = get_issue_loggability_error(issue_key)
+        return loggability_cache[issue_key]
+
+    for index, segment in enumerate(segments):
+        current_error = get_error(segment.issue_key)
+        if current_error is None:
+            result.append(segment)
+            continue
+
+        Log.warn(
+            "Cannot log {0} for {1}: {2}".format(
+                segment.issue_key,
+                fmt_interval(segment.interval),
+                current_error,
+            )
+        )
+
+        fallback_issue_key = None
+
+        for prev in reversed(result):
+            if get_error(prev.issue_key) is None:
+                fallback_issue_key = prev.issue_key
+                Log.decision(
+                    "Falling back to previous valid ticket {0} for {1}".format(
+                        fallback_issue_key,
+                        fmt_interval(segment.interval),
+                    )
+                )
+                break
+
+        if fallback_issue_key is None:
+            for next_segment in segments[index + 1:]:
+                if get_error(next_segment.issue_key) is None:
+                    fallback_issue_key = next_segment.issue_key
+                    Log.decision(
+                        "Falling back to next valid ticket {0} for {1}".format(
+                            fallback_issue_key,
+                            fmt_interval(segment.interval),
+                        )
+                    )
+                    break
+
+        if fallback_issue_key is None:
+            replacement = prompt_for_replacement_issue_key(segment.issue_key, current_error)
+            if replacement:
+                fallback_issue_key = replacement
+                loggability_cache[fallback_issue_key] = None
+                Log.decision(
+                    "Using user-provided replacement ticket {0} for {1}".format(
+                        fallback_issue_key,
+                        fmt_interval(segment.interval),
+                    )
+                )
+
+        if fallback_issue_key is None:
+            Log.warn(
+                "Skipping interval {0} because no loggable replacement ticket was found.".format(
+                    fmt_interval(segment.interval)
+                )
+            )
+            continue
+
+        result.append(
+            PlannedSegment(
+                issue_key=fallback_issue_key,
+                branch=segment.branch,
+                interval=segment.interval,
+            )
+        )
+
+    return merge_segments(result)
+
+
 def print_commit_timeline(events: List[CommitEvent]) -> None:
     if not events:
         Log.info("No current commit events found")
@@ -1400,7 +1524,7 @@ def process_single_day(
     Log.banner("\n=== {0} ===".format(target_day.isoformat()))
 
     if not is_workday(target_day):
-    	Log.warn("{0} is weekend, but logging is allowed".format(target_day.isoformat()))
+        Log.warn("{0} is weekend, but logging is allowed".format(target_day.isoformat()))
 
     day_start = day_dt(target_day, tzinfo, 0, 0)
     day_end = day_dt(target_day, tzinfo, 23, 59).replace(second=59)
@@ -1463,7 +1587,14 @@ def process_single_day(
             Log.decision("No commits and no auto logs for this day.")
             issue_key = prompt_for_issue_key(target_day)
             if issue_key:
-                ensure_issue_is_loggable(issue_key)
+                error_message = get_issue_loggability_error(issue_key)
+                if error_message is not None:
+                    replacement = prompt_for_replacement_issue_key(issue_key, error_message)
+                    if replacement is None:
+                        Log.warn("Skipped because no loggable Jira key was provided.")
+                        return
+                    issue_key = replacement
+
                 full_day = [
                     PlannedSegment(issue_key=issue_key, branch=issue_key, interval=window)
                     for window in work_windows(target_day, tzinfo)
@@ -1474,14 +1605,14 @@ def process_single_day(
                 return
 
     desired_segments = merge_segments(desired_segments)
-    print_segments("Desired auto timeline", desired_segments)
+    desired_segments = resolve_unloggable_segments(desired_segments)
+    desired_segments = merge_segments(desired_segments)
 
-    if desired_segments:
-        checked_issues = set()
-        for segment in desired_segments:
-            if segment.issue_key not in checked_issues:
-                ensure_issue_is_loggable(segment.issue_key)
-                checked_issues.add(segment.issue_key)
+    if not desired_segments:
+        Log.warn("No loggable segments remain for {0}".format(target_day.isoformat()))
+        return
+
+    print_segments("Desired auto timeline", desired_segments)
 
     logs_to_delete, segments_to_create = reconcile_auto_logs(auto_logs, desired_segments)
 
